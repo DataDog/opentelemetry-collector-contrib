@@ -42,11 +42,7 @@ var sitePattern = regexp.MustCompile(`^[a-z0-9]+(?:[.-][a-z0-9]+)*$`)
 
 func ValidateConfig(c *Config) error {
 	if strings.TrimSpace(string(c.API.Key)) == "" || !sitePattern.MatchString(c.API.Site) {
-		return errors.New("SDK forwarding requires a Collector api.key and a valid api.site")
-	}
-	b := c.Backend
-	if b.TLS.Insecure || b.TLS.InsecureSkipVerify || b.Auth.HasValue() || len(b.Headers) > 0 || len(b.Middlewares) > 0 || b.Compression.IsCompressed() {
-		return errors.New("SDK forwarding uses api.key and requires verified backend TLS without custom headers, middleware or compression")
+		return errors.New("SDK listener requires a Collector api.key and a valid api.site")
 	}
 	if c.ServerConfig.MaxRequestBodySize <= 0 {
 		return errors.New("SDK listener max_request_body_size must be positive")
@@ -55,6 +51,10 @@ func ValidateConfig(c *Config) error {
 		return errors.New("sdk_endpoint must be a host:port address")
 	}
 	if c.InstrumentationTelemetry.Enabled {
+		b := c.Backend
+		if b.TLS.Insecure || b.TLS.InsecureSkipVerify || b.Auth.HasValue() || len(b.Headers) > 0 || len(b.Middlewares) > 0 || b.Compression.IsCompressed() {
+			return errors.New("SDK forwarding uses api.key and requires verified backend TLS without custom headers, middleware or compression")
+		}
 		return c.InstrumentationTelemetry.validate(c.API.Site)
 	}
 	return nil
