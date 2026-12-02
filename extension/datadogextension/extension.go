@@ -7,7 +7,6 @@ package datadogextension // import "github.com/open-telemetry/opentelemetry-coll
 
 import (
 	"context"
-	"net/http"
 	"runtime"
 	"sync"
 	"time"
@@ -438,11 +437,11 @@ func newExtension(
 	if cfg.sdkEnabled() {
 		var routes []sdk.Route
 		if cfg.RemoteConfig != nil && cfg.RemoteConfig.Enabled {
-			rc, err := remoteconfig.New(set, cfg.rcConfig(), configComponent)
+			rc, err := remoteconfig.New(set, cfg.rcConfig(), configComponent, host.SourceIdentifier.Primary)
 			if err != nil {
 				return nil, err
 			}
-			routes = append(routes, sdk.Route{Path: "/v0.7/config", Method: http.MethodPost, Timeout: cfg.RemoteConfig.RequestTimeout, Handler: rc, Component: rc})
+			routes = append(routes, rc.Route())
 		}
 		var err error
 		sdkListener, err = sdk.New(set, cfg.sdkConfig(), routes...)

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
+	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/extension"
 )
 
@@ -128,4 +129,16 @@ func TestReservedSDKRoutesAreRejected(t *testing.T) {
 		_, err := New(extension.Settings{}, routeConfig(), route)
 		require.Error(t, err)
 	}
+}
+
+func TestRouteOnlyIgnoresForwardingHTTPSettings(t *testing.T) {
+	config := routeConfig()
+	config.Backend.TLS.InsecureSkipVerify = true
+	require.NoError(t, confmap.NewFromStringMap(map[string]any{"headers": map[string]any{"X-Test": "value"}}).Unmarshal(&config.Backend))
+	route := Route{Path: "/v0.7/config", Method: http.MethodPost, Timeout: time.Second, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
+	_, err := New(extension.Settings{}, config, route)
+	require.NoError(t, err)
+	config.InstrumentationTelemetry.Enabled = true
+	_, err = New(extension.Settings{}, config, route)
+	require.ErrorContains(t, err, "SDK forwarding")
 }

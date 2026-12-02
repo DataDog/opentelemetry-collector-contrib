@@ -147,6 +147,8 @@ service:
   extensions: [datadog]
 ```
 
-The cache must be absolute, writable and unique per instance. Credential changes require a component restart. `sdk_endpoint` and `sdk_http` select the shared listener; otherwise `remote_config` listener settings are used for compatibility. Probe execution remains in the SDK and DI output uses the Datadog exporter.
+The cache must be absolute, writable and unique per instance. Credential changes require a component restart. Configure the shared listener through `sdk_http` and the optional `sdk_endpoint` override; listener settings under `remote_config` are rejected. `refresh_interval` defaults to zero to follow backend recommendations; explicit overrides must be at least five seconds. Probe execution remains in the SDK and DI output uses the Datadog exporter.
+
+RC requires an explicit Agent compatibility version at build time and rejects the dependency's `6.0.0` placeholder. The resolved extension hostname is used for RC, but per-SDK container-tag enrichment is not provided. RC requires verified backend TLS, so the insecure proxy example above is not compatible with this opt-in.
 
 The [published-engine POC limits](../../pkg/datadog/remoteconfig/README.md#published-engine-poc-limits) apply to backend HTTP configuration, timeouts, cancellation, redirects and cleanup. No Agent source changes are needed. Python is the core [SDK POC](https://github.com/DataDog/dd-trace-py/pull/21688); Java parity follows after Python is stable.

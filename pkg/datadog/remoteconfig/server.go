@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	pbgo "github.com/DataDog/datadog-agent/pkg/proto/pbgo/core"
 	"github.com/DataDog/datadog-agent/pkg/trace/traceutil/normalize"
@@ -16,6 +17,8 @@ import (
 	"go.opentelemetry.io/collector/extension"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/datadog/sdk"
 )
 
 // Server adapts the published Agent RC engine to the SDK request protocol.
@@ -24,6 +27,11 @@ type Server struct {
 	settings   extension.Settings
 	newService func(context.Context, component.Host) (remoteConfigService, error)
 	service    remoteConfigService
+}
+
+// Route leaves time to write the RC deadline response before the listener times out.
+func (e *Server) Route() sdk.Route {
+	return sdk.Route{Path: "/v0.7/config", Method: http.MethodPost, Timeout: e.config.RequestTimeout + time.Second, Handler: e, Component: e}
 }
 
 func (e *Server) Start(ctx context.Context, host component.Host) error {
@@ -59,7 +67,7 @@ func (e *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request pbgo.ClientGetConfigsRequest
-	limit := e.config.ServerConfig.MaxRequestBodySize
+	limit := e.config.MaxRequestBodySize
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	if err := decoder.Decode(&request); err != nil {
 		writeDecodeError(w, err)

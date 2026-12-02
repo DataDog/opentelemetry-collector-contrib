@@ -27,6 +27,7 @@ func TestRCIsOptionalAndUsesExtensionCredentials(t *testing.T) {
 			cfg.API.FailOnInvalidKey = false
 			cfg.Hostname = "collector-test"
 			cfg.RemoteConfig.Enabled = enabled
+			cfg.RemoteConfig.AgentVersion = "7.84.0"
 			cfg.RemoteConfig.CacheDirectory = t.TempDir()
 			require.NoError(t, cfg.Validate())
 			ext, err := f.Create(t.Context(), extensiontest.NewNopSettings(component.MustNewType("datadog")), cfg)
@@ -35,9 +36,44 @@ func TestRCIsOptionalAndUsesExtensionCredentials(t *testing.T) {
 			require.Equal(t, enabled, e.sdkListener != nil)
 			require.Equal(t, cfg.API.Key, cfg.rcConfig().API.Key)
 			require.Equal(t, cfg.API.Site, cfg.rcConfig().API.Site)
+			if enabled {
+				require.Equal(t, cfg.RemoteConfig.AgentVersion, cfg.sdkConfig().Version)
+			}
 			require.NoError(t, e.Shutdown(t.Context()))
 		})
 	}
+}
+
+func TestRCListenerSettings(t *testing.T) {
+	cfg := NewFactory().CreateDefaultConfig().(*Config)
+	cfg.RemoteConfig.Enabled = true
+	conf := confmap.NewFromStringMap(map[string]any{
+		"sdk_http": map[string]any{"endpoint": "127.0.0.1:9234", "max_request_body_size": 2048},
+	})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, "127.0.0.1:9234", cfg.sdkConfig().ServerConfig.NetAddr.Endpoint)
+	require.EqualValues(t, 2048, cfg.rcConfig().MaxRequestBodySize)
+	cfg.SDKEndpoint = "127.0.0.1:8234"
+	require.Equal(t, cfg.SDKEndpoint, cfg.sdkConfig().ServerConfig.NetAddr.Endpoint)
+	conf = confmap.NewFromStringMap(map[string]any{
+		"remote_config": map[string]any{"endpoint": "127.0.0.1:9999"},
+	})
+	require.ErrorContains(t, conf.Unmarshal(cfg), "endpoint")
+}
+
+func TestRCHTTPClientValidationIsIndependentOfForwarding(t *testing.T) {
+	cfg := NewFactory().CreateDefaultConfig().(*Config)
+	cfg.API.Key = "collector-secret"
+	cfg.RemoteConfig.Enabled = true
+	cfg.RemoteConfig.AgentVersion = "7.84.0"
+	cfg.RemoteConfig.CacheDirectory = t.TempDir()
+	require.NoError(t, confmap.NewFromStringMap(map[string]any{"headers": map[string]any{"X-Test": "value"}}).Unmarshal(&cfg.ClientConfig))
+	require.NoError(t, cfg.Validate())
+	cfg.InstrumentationTelemetry.Enabled = true
+	require.ErrorContains(t, cfg.Validate(), "SDK forwarding")
+	cfg.InstrumentationTelemetry.Enabled = false
+	cfg.ClientConfig.TLS.InsecureSkipVerify = true
+	require.ErrorContains(t, cfg.Validate(), "remote_config requires verified backend TLS")
 }
 
 type lifecycleRC struct {

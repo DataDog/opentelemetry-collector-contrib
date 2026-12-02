@@ -91,6 +91,9 @@ func (c *Config) Validate() error {
 			return err
 		}
 		if c.RemoteConfig != nil && c.RemoteConfig.Enabled {
+			if c.ClientConfig.TLS.InsecureSkipVerify {
+				return errors.New("remote_config requires verified backend TLS; tls.insecure_skip_verify is unsupported by the published Agent RC engine")
+			}
 			return remoteconfig.ValidateConfig(c.rcConfig())
 		}
 	}
@@ -101,7 +104,7 @@ func (c *Config) sdkConfig() *sdk.Config {
 	config := sdk.DefaultConfig()
 	config.Version = version.AgentVersion
 	if c.RemoteConfig != nil && c.RemoteConfig.Enabled {
-		config.ServerConfig = c.RemoteConfig.ServerConfig
+		config.Version = c.RemoteConfig.AgentVersion
 	}
 	if c.SDKHTTP != nil {
 		config.ServerConfig = *c.SDKHTTP
@@ -122,6 +125,6 @@ func (c *Config) sdkEnabled() bool {
 func (c *Config) rcConfig() *remoteconfig.Config {
 	config := *c.RemoteConfig
 	config.API = remoteconfig.APIConfig{Key: c.API.Key, Site: c.API.Site}
-	config.ServerConfig = c.sdkConfig().ServerConfig
+	config.MaxRequestBodySize = c.sdkConfig().ServerConfig.MaxRequestBodySize
 	return &config
 }

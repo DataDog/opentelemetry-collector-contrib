@@ -15,5 +15,3 @@ $defs:
       request_timeout:
         type: string
         format: duration
-    allOf:
-      - $ref: go.opentelemetry.io/collector/config/confighttp.server_config

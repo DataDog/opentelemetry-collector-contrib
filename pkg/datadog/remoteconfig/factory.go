@@ -11,11 +11,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/DataDog/datadog-agent/pkg/config/model"
 	rcservice "github.com/DataDog/datadog-agent/pkg/config/remote/service"
 	pbgo "github.com/DataDog/datadog-agent/pkg/proto/pbgo/core"
-	"github.com/DataDog/datadog-agent/pkg/version"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
 )
@@ -27,12 +27,15 @@ type remoteConfigService interface {
 }
 
 // New hosts the Agent RC engine without a core Agent or IPC connection.
-func New(set extension.Settings, c *Config, cfg model.Reader) (*Server, error) {
+func New(set extension.Settings, c *Config, cfg model.Reader, hostname string) (*Server, error) {
 	if err := ValidateConfig(c); err != nil {
 		return nil, err
 	}
 	if cfg == nil {
 		return nil, errors.New("Collector configuration is required")
+	}
+	if strings.TrimSpace(hostname) == "" {
+		return nil, errors.New("resolved Collector hostname is required")
 	}
 	reporter, err := newServiceReporter(set)
 	if err != nil {
@@ -45,19 +48,20 @@ func New(set extension.Settings, c *Config, cfg model.Reader) (*Server, error) {
 		if err := os.MkdirAll(cache, 0o700); err != nil {
 			return nil, err
 		}
-		hostname, err := os.Hostname()
-		if err != nil {
-			return nil, err
-		}
-		endpoint := "https://config." + c.API.Site
-		return rcservice.NewService(
-			staticConfig{cfg}, "OpenTelemetry Collector Remote Config", endpoint,
-			hostname, func() []string { return nil }, reporter, version.AgentVersion,
+		options := []rcservice.Option{
 			rcservice.WithAPIKey(string(c.API.Key)),
 			rcservice.WithDatabasePath(cache),
 			rcservice.WithConfigRootOverride(c.API.Site, ""),
 			rcservice.WithDirectorRootOverride(c.API.Site, ""),
-			rcservice.WithRefreshInterval(c.RefreshInterval, "datadog.remote_config.refresh_interval"),
+		}
+		if c.RefreshInterval != 0 {
+			options = append(options, rcservice.WithRefreshInterval(c.RefreshInterval, "datadog.remote_config.refresh_interval"))
+		}
+		endpoint := "https://config." + c.API.Site
+		return rcservice.NewService(
+			staticConfig{cfg}, "OpenTelemetry Collector Remote Config", endpoint,
+			hostname, func() []string { return nil }, reporter, c.AgentVersion,
+			options...,
 		)
 	}
 	return e, nil

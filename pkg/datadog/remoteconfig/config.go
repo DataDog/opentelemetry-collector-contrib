@@ -6,13 +6,12 @@ package remoteconfig // import "github.com/open-telemetry/opentelemetry-collecto
 
 import (
 	"errors"
-	"net"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
-	"go.opentelemetry.io/collector/config/confighttp"
+	"github.com/DataDog/datadog-agent/pkg/version"
 
 	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/datadog/sdk"
 )
@@ -21,25 +20,21 @@ type APIConfig = sdk.APIConfig
 
 // Config configures an Agent-protocol RC endpoint backed by the Agent RC service.
 type Config struct {
-	Enabled         bool                    `mapstructure:"enabled"`
-	ServerConfig    confighttp.ServerConfig `mapstructure:",squash"`
-	API             APIConfig               `mapstructure:"-"`
-	CacheDirectory  string                  `mapstructure:"cache_directory"`
-	RefreshInterval time.Duration           `mapstructure:"refresh_interval"`
-	RequestTimeout  time.Duration           `mapstructure:"request_timeout"`
+	Enabled            bool          `mapstructure:"enabled"`
+	API                APIConfig     `mapstructure:"-"`
+	AgentVersion       string        `mapstructure:"-"`
+	MaxRequestBodySize int64         `mapstructure:"-"`
+	CacheDirectory     string        `mapstructure:"cache_directory"`
+	RefreshInterval    time.Duration `mapstructure:"refresh_interval"`
+	RequestTimeout     time.Duration `mapstructure:"request_timeout"`
 }
 
 func DefaultConfig() *Config {
-	server := confighttp.NewDefaultServerConfig()
-	server.NetAddr.Endpoint = "127.0.0.1:8234"
-	server.ReadHeaderTimeout = 5 * time.Second
-	server.ReadTimeout = 10 * time.Second
-	server.MaxRequestBodySize = 1 << 20
 	return &Config{
-		ServerConfig:    server,
-		API:             APIConfig{Site: "datadoghq.com"},
-		RefreshInterval: time.Minute,
-		RequestTimeout:  5 * time.Second,
+		API:                APIConfig{Site: "datadoghq.com"},
+		AgentVersion:       version.AgentVersion,
+		MaxRequestBodySize: 1 << 20,
+		RequestTimeout:     5 * time.Second,
 	}
 }
 
@@ -56,14 +51,15 @@ func ValidateConfig(c *Config) error {
 	if !filepath.IsAbs(c.CacheDirectory) {
 		return errors.New("cache_directory must be an absolute path")
 	}
-	if c.RefreshInterval < 5*time.Second || c.RequestTimeout <= 0 {
-		return errors.New("refresh_interval must be at least 5s and request_timeout must be positive")
+	if c.RefreshInterval != 0 && c.RefreshInterval < 5*time.Second || c.RequestTimeout <= 0 {
+		return errors.New("refresh_interval must be zero or at least 5s and request_timeout must be positive")
 	}
-	if c.ServerConfig.MaxRequestBodySize <= 0 {
+	if c.MaxRequestBodySize <= 0 {
 		return errors.New("max_request_body_size must be positive")
 	}
-	if _, _, err := net.SplitHostPort(c.ServerConfig.NetAddr.Endpoint); err != nil {
-		return errors.New("endpoint must be a host:port address")
+	parsed, err := version.New(c.AgentVersion, "")
+	if err != nil || parsed.GetNumber() == "6.0.0" || parsed.GetNumber() == "0.0.0" {
+		return errors.New("RC requires an explicit Agent compatibility version: set github.com/DataDog/datadog-agent/pkg/version.AgentVersion at build time instead of its 6.0.0 fallback")
 	}
 	return nil
 }

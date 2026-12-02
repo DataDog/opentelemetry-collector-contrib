@@ -7,6 +7,7 @@ package remoteconfig
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,8 @@ import (
 	"go.opentelemetry.io/collector/extension"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/datadog/sdk"
 )
 
 var Type = component.MustNewType("datadog")
@@ -51,7 +54,7 @@ func (f *fakeService) ClientGetConfigs(ctx context.Context, r *pbgo.ClientGetCon
 func testExtension(t *testing.T, service *fakeService) *Server {
 	t.Helper()
 	cfg := DefaultConfig()
-	cfg.ServerConfig.NetAddr.Endpoint = "127.0.0.1:0"
+	cfg.AgentVersion = "7.84.0"
 	cfg.API.Key = "collector-secret"
 	cfg.CacheDirectory = t.TempDir()
 	return &Server{
@@ -109,7 +112,7 @@ func TestRejectedRequestsDoNotReachService(t *testing.T) {
 				t.Fatal("invalid request reached the RC service")
 				return nil, nil
 			}})
-			e.config.ServerConfig.MaxRequestBodySize = 1024
+			e.config.MaxRequestBodySize = 1024
 			w := httptest.NewRecorder()
 			e.ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)))
 			require.Equal(t, tt.code, w.Code)
@@ -144,6 +147,7 @@ func TestLifecycle(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	cfg := DefaultConfig()
+	cfg.AgentVersion = "7.84.0"
 	require.ErrorContains(t, ValidateConfig(cfg), "api.key")
 	cfg.API.Key = "collector-secret"
 	require.ErrorContains(t, ValidateConfig(cfg), "cache_directory")
@@ -155,16 +159,14 @@ func TestConfig(t *testing.T) {
 
 func TestCollectorConfigDecoding(t *testing.T) {
 	cfg := DefaultConfig()
+	cfg.AgentVersion = "7.84.0"
 	cfg.API = APIConfig{Key: "collector-secret", Site: "datadoghq.eu"}
 	conf := confmap.NewFromStringMap(map[string]any{
-		"endpoint": "127.0.0.1:9234",
-
 		"cache_directory":  t.TempDir(),
 		"refresh_interval": "5s",
 	})
 	require.NoError(t, conf.Unmarshal(cfg))
 	require.NoError(t, ValidateConfig(cfg))
-	require.Equal(t, "127.0.0.1:9234", cfg.ServerConfig.NetAddr.Endpoint)
 	require.Equal(t, "datadoghq.eu", cfg.API.Site)
 	require.Equal(t, 5*time.Second, cfg.RefreshInterval)
 }
@@ -184,9 +186,10 @@ func TestAgentNormalization(t *testing.T) {
 func TestPublishedEngineCacheLifecycle(t *testing.T) {
 	set := extension.Settings{ID: component.NewID(Type), TelemetrySettings: componenttest.NewNopTelemetrySettings()}
 	config := DefaultConfig()
+	config.AgentVersion = "7.84.0"
 	config.API.Key = "collector-secret"
 	config.CacheDirectory = t.TempDir()
-	server, err := New(set, config, configmock.New(t))
+	server, err := New(set, config, configmock.New(t), "resolved-collector-host")
 	require.NoError(t, err)
 	e := server
 	for range 2 {
@@ -194,4 +197,77 @@ func TestPublishedEngineCacheLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, service.Stop(), "the published engine must release the cache for reuse")
 	}
+}
+
+func TestRefreshIntervalValidation(t *testing.T) {
+	for _, interval := range []time.Duration{0, 5 * time.Second, time.Minute, -time.Second, time.Second} {
+		t.Run(interval.String(), func(t *testing.T) {
+			cfg := DefaultConfig()
+			require.Zero(t, cfg.RefreshInterval)
+			cfg.API.Key = "collector-secret"
+			cfg.AgentVersion = "7.84.0"
+			cfg.CacheDirectory = t.TempDir()
+			cfg.RefreshInterval = interval
+			err := ValidateConfig(cfg)
+			if interval == 0 || interval >= 5*time.Second {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "refresh_interval")
+			}
+		})
+	}
+}
+
+func TestAgentVersionValidation(t *testing.T) {
+	for _, agentVersion := range []string{"", "6.0.0", "6.0.0+test", "0.0.0", "not-a-version", "7.84.0"} {
+		t.Run(agentVersion, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.API.Key = "collector-secret"
+			cfg.CacheDirectory = t.TempDir()
+			cfg.AgentVersion = agentVersion
+			err := ValidateConfig(cfg)
+			if agentVersion == "7.84.0" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "Agent compatibility version")
+			}
+		})
+	}
+}
+
+func TestResolvedHostnameRequired(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.API.Key = "collector-secret"
+	cfg.CacheDirectory = t.TempDir()
+	cfg.AgentVersion = "7.84.0"
+	_, err := New(extension.Settings{}, cfg, configmock.New(t), " ")
+	require.ErrorContains(t, err, "resolved Collector hostname")
+}
+
+func TestDeadlineResponseThroughSDKListener(t *testing.T) {
+	e := testExtension(t, &fakeService{get: func(ctx context.Context, _ *pbgo.ClientGetConfigsRequest) (*pbgo.ClientGetConfigsResponse, error) {
+		<-ctx.Done()
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}})
+	e.config.RequestTimeout = 25 * time.Millisecond
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	config := sdk.DefaultConfig()
+	config.API.Key = "collector-secret"
+	config.ServerConfig.NetAddr.Endpoint = address
+	server, err := sdk.New(e.settings, config, e.Route())
+	require.NoError(t, err)
+	require.NoError(t, server.Start(t.Context(), componenttest.NewNopHost()))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		require.NoError(t, server.Shutdown(ctx))
+	})
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Post("http://"+address+"/v0.7/config", "application/json", strings.NewReader(tracerRequest))
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	require.Equal(t, http.StatusGatewayTimeout, response.StatusCode)
 }
